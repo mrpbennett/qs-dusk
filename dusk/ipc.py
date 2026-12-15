@@ -60,26 +60,24 @@ class ControlServer:
 
     def poll(
         self,
-        timeout: float | None,
+        deadline: float | None,
         handler: Any = None,
     ) -> list[dict[str, Any]]:
-        """Wait up to `timeout` seconds; handle any client requests.
+        """Wait until `deadline` (``boottime()`` seconds, None waits
+        indefinitely); handle any client requests.
 
         `handler` is an optional callable `request -> response dict` (or None
         for no reply). Returns the list of handled requests, including a
         synthetic `{"cmd": "__signal"}` entry when the wake pipe fired.
 
         Contract: poll returns after the FIRST ready round of events or at
-        the timeout, whichever comes first. The timeout includes time spent
-        suspended, noticed within ``POLL_SLICE_SECONDS`` of resume. It never
-        keeps waiting just because events arrived. The scheduler relies on this prompt return for
-        timeout and signal wakes; request handlers may complete work before
-        replying. Do not loop internally until the deadline.
+        the deadline, whichever comes first. Time spent suspended counts, and
+        is noticed within ``POLL_SLICE_SECONDS`` of resume. The scheduler
+        relies on this prompt return for deadline and signal wakes; request
+        handlers may complete work before replying. Only an empty slice may
+        loop: never keep waiting once events have arrived.
         """
         handled: list[dict[str, Any]] = []
-        deadline = None
-        if timeout is not None and timeout > 0:
-            deadline = boottime() + timeout
         while True:
             remaining = None
             if deadline is not None:

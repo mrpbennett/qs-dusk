@@ -54,7 +54,12 @@ class PollContractTest(unittest.TestCase):
         handled_seen = []
 
         def serve():
-            handled_seen.extend(server.poll(30.0, handler=lambda req: {"ok": True}))
+            handled_seen.extend(
+                server.poll(
+                    scheduler_mod.ipc.boottime() + 30.0,
+                    handler=lambda req: {"ok": True},
+                )
+            )
 
         thread = threading.Thread(target=serve, daemon=True)
         thread.start()
@@ -79,7 +84,7 @@ class PollContractTest(unittest.TestCase):
         handled_seen = []
 
         def serve():
-            handled_seen.extend(server.poll(30.0))
+            handled_seen.extend(server.poll(scheduler_mod.ipc.boottime() + 30.0))
 
         thread = threading.Thread(target=serve, daemon=True)
         thread.start()
@@ -95,12 +100,13 @@ class PollContractTest(unittest.TestCase):
         os.close(write_fd)
         server.close()
 
-    def test_poll_timeout_includes_time_spent_suspended(self):
+    def test_poll_deadline_includes_time_spent_suspended(self):
         server = scheduler_mod.ipc.ControlServer(self.sock)
         self.addCleanup(server.close)
         ipc = scheduler_mod.ipc
         offset = {"suspended": 0.0}
         real = ipc.boottime
+        deadline = real() + 7 * 3600.0
 
         def resume():
             offset["suspended"] = 11 * 3600.0
@@ -111,7 +117,7 @@ class PollContractTest(unittest.TestCase):
         ):
             result = []
             thread = threading.Thread(
-                target=lambda: result.append(server.poll(7 * 3600.0)), daemon=True
+                target=lambda: result.append(server.poll(deadline)), daemon=True
             )
             thread.start()
             time.sleep(0.2)
@@ -196,6 +202,23 @@ class RunLoopIntegrationTest(unittest.TestCase):
         self.assertFalse(self.sock_path.exists(), "shutdown must unlink the socket")
         self.assertEqual(self.now_calls, 2, "stop Wake must not cause a final Tick")
 
+    def test_suspend_during_tick_counts_towards_deadline(self):
+        ipc = scheduler_mod.ipc
+        boot = {"now": 1000.0}
+
+        class SuspendingOmarchy(FakeOmarchy):
+            def apply_theme(self, slug):
+                boot["now"] += 11 * 3600.0
+                return super().apply_theme(slug)
+
+        self.scheduler.omarchy = SuspendingOmarchy(
+            installed=[LIGHT, DARK], current="gruvbox"
+        )
+        with mock.patch.object(ipc, "boottime", lambda: boot["now"]):
+            result = self.scheduler.tick()
+            self.assertEqual(result.deadline, 1000.0 + float(result))
+            self.assertLess(result.deadline, ipc.boottime())
+
     def test_reload_reports_failed_state_persistence_through_control_socket(self):
         invalid_parent = Path(self.tmp.name) / "not-a-directory"
         invalid_parent.write_text("occupied", encoding="utf-8")
@@ -220,7 +243,7 @@ class RunLoopIntegrationTest(unittest.TestCase):
             def register_wake(self, _fd):
                 pass
 
-            def poll(self, _timeout, handler=None):
+            def poll(self, _deadline, handler=None):
                 self.calls += 1
                 if self.calls == 1:
                     return self.first_wake
@@ -281,7 +304,7 @@ class RunLoopIntegrationTest(unittest.TestCase):
             def register_wake(self, _fd):
                 pass
 
-            def poll(self, _timeout, handler=None):
+            def poll(self, _deadline, handler=None):
                 scheduler.stop()
                 self.response = handler({"cmd": "reload"})
                 return [{"cmd": "reload"}, {"cmd": "__signal"}]

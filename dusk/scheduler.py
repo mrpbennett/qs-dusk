@@ -40,24 +40,27 @@ def local_tz() -> Any:
 
 
 class TickResult(float):
-    """Wait seconds from one completed Tick, including persistence outcome."""
+    """Wait seconds from one completed Tick, including persistence outcome.
+
+    ``deadline`` is the same wait as an absolute ``ipc.boottime()`` value,
+    anchored when the Tick read the clock, so a suspend at any later point
+    still counts towards it.
+    """
 
     persisted: bool
+    deadline: float
 
-    def __new__(cls, wait: float, persisted: bool) -> TickResult:
+    def __new__(cls, wait: float, persisted: bool, deadline: float) -> TickResult:
         result = super().__new__(cls, wait)
         result.persisted = persisted
+        result.deadline = deadline
         return result
-
-    @property
-    def wait(self) -> float:
-        return float(self)
 
 
 @dataclass(frozen=True)
 class _RequestResult:
     response: dict[str, Any]
-    wait: float | None = None
+    deadline: float | None = None
 
 
 class Scheduler:
@@ -135,14 +138,14 @@ class Scheduler:
     def run(self) -> None:
         """Pump: tick, wait for the next wake, repeat.
 
-        ``ControlServer.poll`` returns after the first ready round or timeout.
+        ``ControlServer.poll`` returns after the first ready round or deadline.
         Reload handlers complete their Tick before replying and supply the new
-        wait. Observational requests preserve the current deadline; timeout and
+        deadline. Observational requests preserve the current deadline; timeout and
         signal wakes cause a fresh Tick here.
         """
         self._install_signals()
         try:
-            deadline = ipc.boottime() + self.tick()
+            deadline = self.tick().deadline
             while not self._stop:
                 wait = deadline - ipc.boottime()
                 if self.server is not None:
@@ -156,7 +159,7 @@ class Scheduler:
                         request_results.append(result)
                         return result.response
 
-                    handled = self.server.poll(wait, handler=handle_request)
+                    handled = self.server.poll(deadline, handler=handle_request)
                     self.logger.debug(
                         "woke after %.1fs: %s",
                         wait,
@@ -192,14 +195,16 @@ class Scheduler:
         """Classify one Wake and preserve or replace its transition deadline."""
         if self._stop:
             return deadline
-        replacement_waits = [
-            result.wait for result in request_results if result.wait is not None
+        replacements = [
+            result.deadline
+            for result in request_results
+            if result.deadline is not None
         ]
-        if replacement_waits:
-            return ipc.boottime() + replacement_waits[-1]
+        if replacements:
+            return replacements[-1]
         if handled and not any(request.get("cmd") == "__signal" for request in handled):
             return deadline
-        return ipc.boottime() + self.tick()
+        return self.tick().deadline
 
     # ---- requests ---------------------------------------------------------
 
@@ -214,10 +219,10 @@ class Scheduler:
             result = self.tick()
             if not result.persisted:
                 return _RequestResult(
-                    {"ok": False, "error": "could not persist State"}, result.wait
+                    {"ok": False, "error": "could not persist State"}, result.deadline
                 )
             return _RequestResult(
-                {"ok": True, "state": self.status_snapshot()}, result.wait
+                {"ok": True, "state": self.status_snapshot()}, result.deadline
             )
         return _RequestResult({"ok": False, "error": f"unknown command {cmd!r}"})
 
@@ -233,6 +238,7 @@ class Scheduler:
         and shortened to the retry interval while a failure is pending.
         """
         now = self.now_fn()
+        started = ipc.boottime()
         tz = self.tz_fn()
         location = self.location_provider()
         cfg, cfg_warning = config.load_config(self.config_path)
@@ -283,7 +289,8 @@ class Scheduler:
                 decision.desiredTheme,
                 nxt_txt,
             )
-        return TickResult(self._next_wait(now, decision, cfg), persisted)
+        wait = self._next_wait(now, decision, cfg)
+        return TickResult(wait, persisted, deadline=started + wait)
 
     def _next_wait(
         self, now: datetime, decision: schedule.Decision, cfg: dict[str, Any]
