@@ -29,7 +29,7 @@ class IpcTest(unittest.TestCase):
 
         def serve():
             while not stop.is_set():
-                server.poll(0.2, handler)
+                server.poll(ipc.boottime() + 0.2, handler)
 
         thread = threading.Thread(target=serve, daemon=True)
         thread.start()
