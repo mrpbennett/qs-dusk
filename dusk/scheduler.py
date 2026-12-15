@@ -142,9 +142,9 @@ class Scheduler:
         """
         self._install_signals()
         try:
-            deadline = time.monotonic() + self.tick()
+            deadline = ipc.boottime() + self.tick()
             while not self._stop:
-                wait = deadline - time.monotonic()
+                wait = deadline - ipc.boottime()
                 if self.server is not None:
                     if wait <= 0:
                         deadline = self._deadline_after_wake(deadline, [], [])
@@ -196,10 +196,10 @@ class Scheduler:
             result.wait for result in request_results if result.wait is not None
         ]
         if replacement_waits:
-            return time.monotonic() + replacement_waits[-1]
+            return ipc.boottime() + replacement_waits[-1]
         if handled and not any(request.get("cmd") == "__signal" for request in handled):
             return deadline
-        return time.monotonic() + self.tick()
+        return ipc.boottime() + self.tick()
 
     # ---- requests ---------------------------------------------------------
 

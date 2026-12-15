@@ -14,6 +14,7 @@ import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 
 from dusk import scheduler as scheduler_mod
 from dusk import state as state_mod
@@ -93,6 +94,32 @@ class PollContractTest(unittest.TestCase):
         os.close(read_fd)
         os.close(write_fd)
         server.close()
+
+    def test_poll_timeout_includes_time_spent_suspended(self):
+        server = scheduler_mod.ipc.ControlServer(self.sock)
+        self.addCleanup(server.close)
+        ipc = scheduler_mod.ipc
+        offset = {"suspended": 0.0}
+        real = ipc.boottime
+
+        def resume():
+            offset["suspended"] = 11 * 3600.0
+
+        with (
+            mock.patch.object(ipc, "POLL_SLICE_SECONDS", 0.05),
+            mock.patch.object(ipc, "boottime", lambda: real() + offset["suspended"]),
+        ):
+            result = []
+            thread = threading.Thread(
+                target=lambda: result.append(server.poll(7 * 3600.0)), daemon=True
+            )
+            thread.start()
+            time.sleep(0.2)
+            self.assertTrue(thread.is_alive(), "an elapsed slice must not end the wait")
+            resume()
+            thread.join(timeout=5)
+            self.assertFalse(thread.is_alive(), "poll must notice the suspend")
+        self.assertEqual(result, [[]])
 
 
 class RunLoopIntegrationTest(unittest.TestCase):

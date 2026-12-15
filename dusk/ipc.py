@@ -9,8 +9,14 @@ from __future__ import annotations
 import json
 import selectors
 import socket
+import time
 from pathlib import Path
 from typing import Any
+
+
+# Longest single select() call. Its timeout does not advance while the system
+# is suspended, so a long wait is sliced and re-checked against boottime().
+POLL_SLICE_SECONDS = 30.0
 
 
 class ControlError(Exception):
@@ -64,21 +70,23 @@ class ControlServer:
         synthetic `{"cmd": "__signal"}` entry when the wake pipe fired.
 
         Contract: poll returns after the FIRST ready round of events or at
-        the timeout, whichever comes first — it never keeps waiting just
-        because events arrived. The scheduler relies on this prompt return for
+        the timeout, whichever comes first. The timeout includes time spent
+        suspended, noticed within ``POLL_SLICE_SECONDS`` of resume. It never
+        keeps waiting just because events arrived. The scheduler relies on this prompt return for
         timeout and signal wakes; request handlers may complete work before
         replying. Do not loop internally until the deadline.
         """
         handled: list[dict[str, Any]] = []
         deadline = None
         if timeout is not None and timeout > 0:
-            deadline = _now_monotonic() + timeout
+            deadline = boottime() + timeout
         while True:
             remaining = None
             if deadline is not None:
-                remaining = deadline - _now_monotonic()
+                remaining = deadline - boottime()
                 if remaining <= 0:
                     break
+                remaining = min(remaining, POLL_SLICE_SECONDS)
             try:
                 events = self._selector.select(remaining)
             except InterruptedError:
@@ -87,7 +95,8 @@ class ControlServer:
                 handled.append({"cmd": "__signal"})
                 break
             if not events:
-                break
+                # One slice elapsed; the loop head decides if the wait is over.
+                continue
             for _key, _mask in events:
                 if _key.data == "wake":
                     _drain_wake(_key.fileobj)
@@ -141,10 +150,9 @@ def _drain_wake(fd: int) -> None:
         pass
 
 
-def _now_monotonic() -> float:
-    import time
-
-    return time.monotonic()
+def boottime() -> float:
+    """Monotonic seconds that, unlike ``time.monotonic``, count suspend."""
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
 
 
 class ControlClient:
